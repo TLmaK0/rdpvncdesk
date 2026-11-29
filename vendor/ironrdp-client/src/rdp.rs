@@ -825,40 +825,43 @@ async fn active_session(
                     #[cfg(feature = "clipboard")]
                     RdpInputEvent::Clipboard(event) => {
                         if let Some(cliprdr_client) = active_stage.get_svc_processor_mut::<ironrdp_cliprdr::CliprdrClient>() {
-                            if let Some(svc_messages) = match event {
+                            // rdpvncdesk patch (issue #19): a clipboard message that cannot be sent (e.g.
+                            // Windows asks for our data before the channel is Ready) used to end the
+                            // whole session. Drop that message instead.
+                            let result = match event {
                                 ClipboardMessage::SendInitiateCopy(formats) => {
-                                    Some(cliprdr_client.initiate_copy(&formats)
-                                        .map_err(|e| ironrdp_session::custom_err!("CLIPRDR", e))?)
+                                    cliprdr_client.initiate_copy(&formats).map(Some)
                                 }
                                 ClipboardMessage::SendInitiateFileCopy(files) => {
-                                    Some(cliprdr_client.initiate_file_copy(files)
-                                        .map_err(|e| ironrdp_session::custom_err!("CLIPRDR", e))?)
+                                    cliprdr_client.initiate_file_copy(files).map(Some)
                                 }
                                 ClipboardMessage::SendFormatData(response) => {
-                                    Some(cliprdr_client.submit_format_data(response)
-                                        .map_err(|e| ironrdp_session::custom_err!("CLIPRDR", e))?)
+                                    cliprdr_client.submit_format_data(response).map(Some)
                                 }
                                 ClipboardMessage::SendInitiatePaste(format) => {
-                                    Some(cliprdr_client.initiate_paste(format)
-                                        .map_err(|e| ironrdp_session::custom_err!("CLIPRDR", e))?)
+                                    cliprdr_client.initiate_paste(format).map(Some)
                                 }
                                 ClipboardMessage::SendFileContentsRequest(request) => {
-                                    Some(cliprdr_client.request_file_contents(request)
-                                        .map_err(|e| ironrdp_session::custom_err!("CLIPRDR", e))?)
+                                    cliprdr_client.request_file_contents(request).map(Some)
                                 }
                                 ClipboardMessage::SendFileContentsResponse(response) => {
-                                    Some(cliprdr_client.submit_file_contents(response)
-                                        .map_err(|e| ironrdp_session::custom_err!("CLIPRDR", e))?)
+                                    cliprdr_client.submit_file_contents(response).map(Some)
                                 }
                                 ClipboardMessage::Error(e) => {
                                     error!("Clipboard backend error: {}", e);
-                                    None
+                                    Ok(None)
                                 }
-                            } {
-                                let frame = active_stage.process_svc_processor_messages(svc_messages)?;
-                                vec![ActiveStageOutput::ResponseFrame(frame)]
-                            } else {
-                                Vec::new()
+                            };
+                            match result {
+                                Ok(Some(svc_messages)) => {
+                                    let frame = active_stage.process_svc_processor_messages(svc_messages)?;
+                                    vec![ActiveStageOutput::ResponseFrame(frame)]
+                                }
+                                Ok(None) => Vec::new(),
+                                Err(e) => {
+                                    warn!(error = %e, "Clipboard message dropped");
+                                    Vec::new()
+                                }
                             }
                         } else {
                             warn!("Clipboard event received, but Cliprdr is not available");

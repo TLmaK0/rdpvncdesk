@@ -128,6 +128,19 @@ impl Sequence for ConnectionActivationSequence {
 
                 let send_data_indication_ctx =
                     ironrdp_pdu::mcs::decode_send_data_indication(input).map_err(ConnectorError::decode)?;
+
+                // rdpvncdesk patch (issue #16): virtual channel data (e.g. drdynvc) can arrive while
+                // waiting for Demand Active in a Deactivation-Reactivation Sequence. It is not a Share
+                // Control PDU: drop it and keep waiting.
+                if send_data_indication_ctx.channel_id != self.io_channel_id {
+                    debug!(
+                        channel_id = send_data_indication_ctx.channel_id,
+                        "Skipping virtual channel PDU during Capabilities Exchange"
+                    );
+                    self.state = ConnectionActivationState::CapabilitiesExchange;
+                    return Ok(Written::Nothing);
+                }
+
                 let share_control_ctx =
                     rdp::headers::decode_share_control(send_data_indication_ctx).map_err(ConnectorError::decode)?;
 

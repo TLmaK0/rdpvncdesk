@@ -5,11 +5,16 @@
 //! before every read, so a tracing layer can remember the last one.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tracing::field::{Field, Visit};
 use tracing_subscriber::layer::{Context, Layer};
 
 static LAST_STATE: Mutex<String> = Mutex::new(String::new());
+
+/// Latched on the first "Connected": a later Deactivation-Reactivation logs connector states
+/// again, and the session must not look unconnected because of it.
+static EVER_CONNECTED: AtomicBool = AtomicBool::new(false);
 
 /// Connector state name of the last step IronRDP started (e.g. "Credssp").
 pub fn last_state() -> String {
@@ -20,7 +25,7 @@ pub const CONNECTED: &str = "Connected";
 
 /// True once the connection sequence finished.
 pub fn is_connected() -> bool {
-    last_state() == CONNECTED
+    EVER_CONNECTED.load(Ordering::Relaxed)
 }
 
 /// True when the connection broke while the server was checking the credentials (NLA).
@@ -54,6 +59,9 @@ impl<S: tracing::Subscriber> Layer<S> for PhaseTracker {
         if let Some(state) = visitor.0
             && let Ok(mut last) = LAST_STATE.lock()
         {
+            if state == CONNECTED {
+                EVER_CONNECTED.store(true, Ordering::Relaxed);
+            }
             *last = state;
         }
     }
