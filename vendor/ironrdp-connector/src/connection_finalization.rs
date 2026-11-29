@@ -182,6 +182,16 @@ impl Sequence for ConnectionFinalizationSequence {
 
             ConnectionFinalizationState::WaitForResponse => {
                 let ctx = ironrdp_pdu::mcs::decode_send_data_indication(input).map_err(ConnectorError::decode)?;
+
+                // rdpvncdesk patch (issue #16): during a Deactivation-Reactivation Sequence Windows
+                // keeps sending virtual channel data (e.g. drdynvc). It is not a Share Data PDU:
+                // decoding it as one failed with "invalid pdu_type" and ended the session.
+                if ctx.channel_id != self.io_channel_id {
+                    debug!(channel_id = ctx.channel_id, "Skipping virtual channel PDU during Connection Finalization");
+                    self.state = ConnectionFinalizationState::WaitForResponse;
+                    return Ok(Written::Nothing);
+                }
+
                 let ctx = ironrdp_pdu::rdp::headers::decode_share_data(ctx).map_err(ConnectorError::decode)?;
 
                 debug!(message = ?ctx.pdu, "Received");
