@@ -30,6 +30,8 @@ pub struct ConnectionActivationSequence {
     // here (rather than duplicated into every state variant).
     io_channel_id: u16,
     user_channel_id: u16,
+    /// rdpvncdesk patch (issue #20): virtual channel PDUs received while the sequence runs.
+    channel_pdus: Vec<Vec<u8>>,
 }
 
 impl ConnectionActivationSequence {
@@ -42,6 +44,7 @@ impl ConnectionActivationSequence {
             config,
             io_channel_id,
             user_channel_id,
+            channel_pdus: Vec::new(),
         }
     }
 
@@ -51,6 +54,44 @@ impl ConnectionActivationSequence {
 
     pub fn user_channel_id(&self) -> u16 {
         self.user_channel_id
+    }
+
+    /// rdpvncdesk patch (issue #20): the virtual channel PDUs (whole X.224 frames) received during
+    /// the sequence. The caller must process them once the sequence is finalized.
+    pub fn take_channel_pdus(&mut self) -> Vec<Vec<u8>> {
+        mem::take(&mut self.channel_pdus)
+    }
+
+    /// rdpvncdesk patch (issues #16, #20): Windows keeps sending virtual channel data (drdynvc,
+    /// and the cliprdr initialization: Capabilities, Monitor Ready, Format List Response) while it
+    /// reactivates the session. It is not a Share Control/Data PDU, so it can't go through the
+    /// sequence; dropping it left the clipboard channel stuck before Ready. Keep it for later.
+    fn defer_channel_pdu(&mut self, input: &[u8]) -> ConnectorResult<bool> {
+        let waiting_for_pdu = match &self.state {
+            ConnectionActivationState::CapabilitiesExchange => true,
+            ConnectionActivationState::ConnectionFinalization {
+                connection_finalization,
+                ..
+            } => matches!(
+                connection_finalization.state,
+                crate::ConnectionFinalizationState::WaitForResponse
+            ),
+            _ => false,
+        };
+        if !waiting_for_pdu {
+            return Ok(false);
+        }
+        let ctx = ironrdp_pdu::mcs::decode_send_data_indication(input).map_err(ConnectorError::decode)?;
+        if ctx.channel_id == self.io_channel_id {
+            return Ok(false);
+        }
+        debug!(
+            channel_id = ctx.channel_id,
+            state = self.state.name(),
+            "Deferring virtual channel PDU until the activation sequence completes"
+        );
+        self.channel_pdus.push(input.to_vec());
+        Ok(true)
     }
 
     /// Returns the current state as a distinct type, rather than `&dyn State` provided by [`Self::state`].
@@ -117,6 +158,10 @@ impl Sequence for ConnectionActivationSequence {
     }
 
     fn step(&mut self, input: &[u8], output: &mut ironrdp_core::WriteBuf) -> ConnectorResult<Written> {
+        if self.defer_channel_pdu(input)? {
+            return Ok(Written::Nothing);
+        }
+
         let (written, next_state) = match mem::take(&mut self.state) {
             ConnectionActivationState::Consumed | ConnectionActivationState::Finalized { .. } => {
                 return Err(general_err!(
@@ -128,18 +173,6 @@ impl Sequence for ConnectionActivationSequence {
 
                 let send_data_indication_ctx =
                     ironrdp_pdu::mcs::decode_send_data_indication(input).map_err(ConnectorError::decode)?;
-
-                // rdpvncdesk patch (issue #16): virtual channel data (e.g. drdynvc) can arrive while
-                // waiting for Demand Active in a Deactivation-Reactivation Sequence. It is not a Share
-                // Control PDU: drop it and keep waiting.
-                if send_data_indication_ctx.channel_id != self.io_channel_id {
-                    debug!(
-                        channel_id = send_data_indication_ctx.channel_id,
-                        "Skipping virtual channel PDU during Capabilities Exchange"
-                    );
-                    self.state = ConnectionActivationState::CapabilitiesExchange;
-                    return Ok(Written::Nothing);
-                }
 
                 let share_control_ctx =
                     rdp::headers::decode_share_control(send_data_indication_ctx).map_err(ConnectorError::decode)?;
