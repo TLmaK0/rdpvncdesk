@@ -210,6 +210,7 @@ impl App {
                         ops.push(Operation::KeyReleased(LOGO));
                         self.cmd.logo_sent = false;
                     }
+                    tracing::debug!(?code, "Cmd shortcut sent as Ctrl+key");
                     ops.push(Operation::KeyPressed(CTRL));
                     ops.push(Operation::KeyPressed(scancode));
                     self.send(ops);

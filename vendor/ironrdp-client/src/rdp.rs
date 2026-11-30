@@ -740,6 +740,10 @@ async fn active_session(
     // We retain the factory to drive the Deactivation-Reactivation Sequence locally.
     let activation_factory = connection_result.activation_factory;
 
+    // rdpvncdesk patch (issue #20): virtual channel PDUs that arrived during connection
+    // finalization or a Deactivation-Reactivation Sequence, processed before reading new frames.
+    let mut deferred_channel_pdus: std::collections::VecDeque<Vec<u8>> = connection_result.channel_pdus.into();
+
     let mut active_stage = ActiveStageBuilder {
         static_channels: connection_result.static_channels,
         user_channel_id: connection_result.user_channel_id,
@@ -765,7 +769,10 @@ async fn active_session(
         fake_events_interval.map(|interval| tokio::time::interval(core::cmp::max(interval, Duration::from_secs(1))));
 
     let disconnect_reason = 'outer: loop {
-        let outputs = tokio::select! {
+        let outputs = if let Some(frame) = deferred_channel_pdus.pop_front() {
+            trace!(frame_length = frame.len(), "Deferred channel frame");
+            active_stage.process(&mut image, ironrdp_pdu::Action::X224, &frame)?
+        } else { tokio::select! {
             // rdpvncdesk patch (issue #9): a graphics pipeline frame completed.
             () = crate::gfx::frame_ready() => {
                 if let Some((buffer, width, height)) = crate::gfx::take_frame() {
@@ -919,7 +926,7 @@ async fn active_session(
                     Vec::new()
                 }
             }
-        };
+        } };
 
         for out in outputs {
             match out {
@@ -998,6 +1005,7 @@ async fn active_session(
                         } = connection_activation.connection_activation_state()
                         {
                             debug!(?desktop_size, "Deactivation-Reactivation Sequence completed");
+                            deferred_channel_pdus.extend(connection_activation.take_channel_pdus());
                             image = DecodedImage::new(PixelFormat::RgbA32, desktop_size.width, desktop_size.height);
                             let bulk_decompressor = active_stage.take_bulk_decompressor();
                             active_stage.set_fastpath_processor(

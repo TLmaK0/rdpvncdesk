@@ -39,6 +39,9 @@ pub struct ConnectionResult {
     pub activation_factory: ConnectionActivationFactory,
     /// The bulk compression type that was negotiated, if any.
     pub compression_type: Option<rdp::client_info::CompressionType>,
+    /// rdpvncdesk patch (issue #20): virtual channel PDUs (whole X.224 frames) received during
+    /// Capabilities Exchange and Connection Finalization, to be processed by the active stage.
+    pub channel_pdus: Vec<Vec<u8>>,
 }
 
 #[derive(Default, Debug)]
@@ -707,6 +710,7 @@ impl Sequence for ClientConnector {
                                     connection_activation.user_channel_id(),
                                 ),
                                 compression_type: self.config.compression_type,
+                                channel_pdus: connection_activation.take_channel_pdus(),
                             },
                         },
                         _ => return Err(general_err!("invalid state (this is a bug)")),
