@@ -79,9 +79,10 @@ fn main() -> anyhow::Result<()> {
                     .with_ansi(false)
                     .with_writer(std::sync::Mutex::new(file))
                     .with_filter(tracing_subscriber::EnvFilter::new(
-                        // ironrdp_async debug only names the connection steps. Don't raise
+                        // ironrdp_async debug only names the connection steps; ironrdp_cliprdr and
+                        // ironrdp_client debug never log clipboard contents. Don't raise
                         // ironrdp_connector: at debug it logs the Client Info, password included.
-                        "info,rdpvncdesk=debug,ironrdp_async=debug",
+                        "info,rdpvncdesk=debug,ironrdp_async=debug,ironrdp_cliprdr=debug,ironrdp_client=debug",
                     )),
             )
         });

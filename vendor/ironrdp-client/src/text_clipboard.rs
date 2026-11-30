@@ -16,7 +16,7 @@ use ironrdp_cliprdr::pdu::{
     ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags, FileContentsRequest, FileContentsResponse,
     FormatDataRequest, FormatDataResponse, LockDataId,
 };
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use crate::clipboard::ClientClipboardMessageProxy;
 
@@ -116,7 +116,7 @@ impl TextClipboard {
                     let Some(text) = shared.get_text() else { continue };
                     let Ok(mut last) = shared.last_text.lock() else { break };
                     if last.as_deref() != Some(text.as_str()) {
-                        debug!(len = text.len(), "Local clipboard changed");
+                        info!(len = text.len(), "Local clipboard changed, advertising it to the server");
                         *last = Some(text);
                         drop(last);
                         Self::advertise_text(&proxy);
@@ -143,12 +143,15 @@ impl CliprdrBackend for TextClipboard {
     }
 
     fn on_ready(&mut self) {
+        info!("Clipboard channel ready");
         self.start_poller();
     }
 
     fn on_request_format_list(&mut self) {
         // Initial format list: offer what is on the local clipboard right now.
-        match self.shared.get_text() {
+        let text = self.shared.get_text();
+        info!(local_text = text.is_some(), "Clipboard channel: server sent Monitor Ready");
+        match text {
             Some(text) => {
                 if let Ok(mut last) = self.shared.last_text.lock() {
                     *last = Some(text);
@@ -167,6 +170,7 @@ impl CliprdrBackend for TextClipboard {
     }
 
     fn on_remote_copy(&mut self, available_formats: &[ClipboardFormat]) {
+        debug!(formats = available_formats.len(), "Server clipboard changed");
         if available_formats
             .iter()
             .any(|f| f.id() == ClipboardFormatId::CF_UNICODETEXT)
@@ -177,10 +181,15 @@ impl CliprdrBackend for TextClipboard {
     }
 
     fn on_format_data_request(&mut self, request: FormatDataRequest) {
-        let response = match (request.format == ClipboardFormatId::CF_UNICODETEXT)
+        let text = (request.format == ClipboardFormatId::CF_UNICODETEXT)
             .then(|| self.shared.get_text())
-            .flatten()
-        {
+            .flatten();
+        info!(
+            format = ?request.format,
+            len = text.as_ref().map(String::len),
+            "Server asked for the local clipboard (paste)"
+        );
+        let response = match text {
             Some(text) => FormatDataResponse::new_unicode_string(&text),
             None => FormatDataResponse::new_error(),
         };
@@ -204,12 +213,18 @@ impl CliprdrBackend for TextClipboard {
         }
     }
 
+    fn on_format_list_response(&mut self, ok: bool) {
+        if !ok {
+            warn!("The server rejected the local clipboard format list");
+        }
+    }
+
     fn on_file_contents_request(&mut self, request: FileContentsRequest) {
         debug!(?request, "File clipboard not supported");
     }
 
     fn on_file_contents_response(&mut self, response: FileContentsResponse<'_>) {
-        debug!(?response, "File clipboard not supported");
+        debug!(stream_id = response.stream_id(), "File clipboard not supported");
     }
 
     fn on_lock(&mut self, data_id: LockDataId) {
